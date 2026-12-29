@@ -1,7 +1,10 @@
 """Initialisation et accès à la base SQLite des prix."""
 
-import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
+import sqlite3
+
+from .scraper import RelevePrix
 
 
 def init_db(db_path: str = "data/prices.db") -> None:
@@ -82,3 +85,47 @@ def ajouter_releve_prix(
         if cursor.lastrowid is None:
             raise RuntimeError("Impossible de récupérer l'identifiant du relevé.")
         return cursor.lastrowid
+
+
+def enregistrer_releves(
+    releves: Sequence[RelevePrix],
+    db_path: str = "data/prices.db",
+) -> int:
+    """Enregistre une série de relevés en base dans une seule transaction."""
+    if not releves:
+        return 0
+
+    init_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        for releve in releves:
+            if releve.prix_fcfa < 0:
+                raise ValueError(
+                    f"Le prix du produit '{releve.nom}' ne peut pas être négatif."
+                )
+
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO produits (nom, unite, categorie)
+                VALUES (?, ?, ?)
+                """,
+                (releve.nom, releve.unite, releve.categorie),
+            )
+            row = conn.execute(
+                "SELECT id FROM produits WHERE nom = ?",
+                (releve.nom,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(
+                    f"Impossible de récupérer l'identifiant de '{releve.nom}'."
+                )
+
+            conn.execute(
+                """
+                INSERT INTO releves_prix (produit_id, prix_fcfa, marche, date_releve)
+                VALUES (?, ?, ?, ?)
+                """,
+                (int(row[0]), releve.prix_fcfa, releve.marche, releve.date_releve),
+            )
+
+    return len(releves)
